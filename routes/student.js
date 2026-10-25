@@ -46,7 +46,7 @@ router.get('/dashboard', async (req, res) => {
   }
 });
 
-// Submit-complaint form (unchanged from Milestone 6)
+// Submit-complaint form
 router.get('/complaints/new', async (req, res) => {
   try {
     const categories = await pool.query('SELECT id, name FROM categories WHERE active = true ORDER BY name');
@@ -135,7 +135,7 @@ router.get('/complaints', async (req, res) => {
   }
 });
 
-// Complaint details (unchanged from Milestone 6)
+// Complaint details
 router.get('/complaints/:id', async (req, res) => {
   const studentId = req.session.user.id;
   const complaintId = req.params.id;

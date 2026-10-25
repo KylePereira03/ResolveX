@@ -772,7 +772,7 @@ table:not(.data-table):not(.detail-table) tbody tr:last-child td {
 }
 
 .home-hero .hero-actions a {
-  padding: 13px 28px;
+  padding: 12px 26px;
   font-size: 1rem;
   border-radius: var(--radius);
   font-weight: 500;
@@ -1296,6 +1296,10 @@ table:not(.data-table):not(.detail-table) tbody tr:last-child td {
 
   .home-hero h1 {
     font-size: 1.9rem;
+  }
+
+  .home-hero .hero-actions a {
+    padding: 10px 18px;
   }
 
   .home-steps-grid {

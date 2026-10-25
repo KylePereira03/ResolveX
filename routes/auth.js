@@ -4,8 +4,7 @@ const pool = require('../db');
 
 const router = express.Router();
 
-// ---------- REGISTER (unchanged from Milestone 3) ----------
-
+// ---------- REGISTER ----------
 router.get('/register', (req, res) => {
   res.render('auth/register', { message: null });
 });
@@ -60,7 +59,6 @@ router.post('/register', async (req, res) => {
 });
 
 // ---------- STUDENT LOGIN ----------
-
 router.get('/login', (req, res) => {
   res.render('auth/login', { message: null, registered: req.query.registered === '1' });
 });
@@ -118,7 +116,6 @@ router.post('/login', async (req, res) => {
 });
 
 // ---------- ADMIN LOGIN ----------
-
 router.get('/admin/login', (req, res) => {
   res.render('auth/admin-login', { message: null });
 });
@@ -177,7 +174,6 @@ router.post('/admin/login', async (req, res) => {
 });
 
 // ---------- LOGOUT ----------
-
 router.post('/logout', (req, res) => {
   req.session.destroy(() => {
     res.redirect('/login');
