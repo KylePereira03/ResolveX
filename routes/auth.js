@@ -1,6 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcrypt');
 const pool = require('../db');
+const { asString, isValidEmail, passwordTooLong } = require('../utils/validate');
 
 const router = express.Router();
 
@@ -10,35 +11,42 @@ router.get('/register', (req, res) => {
 });
 
 router.post('/register', async (req, res) => {
-  const { full_name, email: rawEmail, student_id_number, password, confirm_password } = req.body;
-  const email = rawEmail ? rawEmail.trim().toLowerCase() : '';;
+  const full_name = asString(req.body.full_name).trim();
+  const email = asString(req.body.email).trim().toLowerCase();
+  const student_id_number = asString(req.body.student_id_number).trim();
+  const password = asString(req.body.password);
+  const confirm_password = asString(req.body.confirm_password);
+
+  const fail = (text, status = 400) =>
+    res.status(status).render('auth/register', {
+      message: { type: 'error', text },
+      formData: req.body,
+    });
 
   if (!full_name || !email || !student_id_number || !password || !confirm_password) {
-    return res.render('auth/register', {
-      message: { type: 'error', text: 'All fields are required.' },
-      formData: req.body,
-    });
+    return fail('All fields are required.');
+  }
+  // These limits match the column sizes in schema.sql; going over would be a database error
+  if (full_name.length > 100 || email.length > 150 || student_id_number.length > 50) {
+    return fail('A field is too long. Limits: name 100 characters, email 150, student ID 50.');
+  }
+  if (!isValidEmail(email)) {
+    return fail('Please enter a valid email address.');
   }
   if (password !== confirm_password) {
-    return res.render('auth/register', {
-      message: { type: 'error', text: 'Passwords do not match.' },
-      formData: req.body,
-    });
+    return fail('Passwords do not match.');
   }
   if (password.length < 6) {
-    return res.render('auth/register', {
-      message: { type: 'error', text: 'Password must be at least 6 characters.' },
-      formData: req.body,
-    });
+    return fail('Password must be at least 6 characters.');
+  }
+  if (passwordTooLong(password)) {
+    return fail('Password is too long (72 bytes maximum).');
   }
 
   try {
     const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
     if (existing.rows.length > 0) {
-      return res.render('auth/register', {
-        message: { type: 'error', text: 'That email is already registered.' },
-        formData: req.body,
-      });
+      return fail('That email is already registered.');
     }
 
     const password_hash = await bcrypt.hash(password, 10);
@@ -50,11 +58,12 @@ router.post('/register', async (req, res) => {
 
     res.redirect('/login?registered=1');
   } catch (err) {
+    // 23505 = unique violation: the same email was registered between our check and the insert
+    if (err.code === '23505') {
+      return fail('That email is already registered.');
+    }
     console.error(err);
-    res.status(500).render('auth/register', {
-      message: { type: 'error', text: 'Something went wrong. Please try again.' },
-      formData: req.body,
-    });
+    fail('Something went wrong. Please try again.', 500);
   }
 });
 
@@ -64,8 +73,8 @@ router.get('/login', (req, res) => {
 });
 
 router.post('/login', async (req, res) => {
-  const { email: rawEmail, password } = req.body;
-  const email = rawEmail ? rawEmail.trim().toLowerCase() : '';
+  const email = asString(req.body.email).trim().toLowerCase();
+  const password = asString(req.body.password);
 
   if (!email || !password) {
     return res.render('auth/login', {
@@ -121,8 +130,8 @@ router.get('/admin/login', (req, res) => {
 });
 
 router.post('/admin/login', async (req, res) => {
-  const { email: rawEmail, password } = req.body;
-  const email = rawEmail ? rawEmail.trim().toLowerCase() : '';
+  const email = asString(req.body.email).trim().toLowerCase();
+  const password = asString(req.body.password);
 
   if (!email || !password) {
     return res.render('auth/admin-login', {

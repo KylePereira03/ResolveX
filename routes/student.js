@@ -2,11 +2,16 @@ const express = require('express');
 const { requireStudent } = require('../middleware/auth');
 const pool = require('../db');
 const upload = require('../middleware/upload');
-const fs = require('fs');
-const path = require('path');
+const { asString, toPositiveInt, validateIdParam } = require('../utils/validate');
+const { removeUpload, sendAttachment } = require('../utils/attachments');
 const router = express.Router();
 
+// Limits for the complaint form (title matches the VARCHAR(200) column in schema.sql)
+const MAX_TITLE_LENGTH = 200;
+const MAX_DESCRIPTION_LENGTH = 5000;
+
 router.use(requireStudent);
+router.param('id', validateIdParam);
 
 // Dashboard — counts by status + recent complaints
 router.get('/dashboard', async (req, res) => {
@@ -60,58 +65,95 @@ router.get('/complaints/new', async (req, res) => {
 router.post('/complaints', (req, res, next) => {
   upload.single('attachment')(req, res, (err) => {
     if (err) {
-      // Multer errors (wrong type, too large) land here
-      return renderSubmitError(req, res, err.message);
+      // Only show messages we wrote or multer's own; anything else (e.g. a disk error)
+      // could contain server file paths, so log it and show a generic message.
+      let text;
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        text = 'That file is too large. The maximum size is 5 MB.';
+      } else if (err.code === 'INVALID_FILE_TYPE' || err.name === 'MulterError') {
+        text = err.message;
+      } else {
+        console.error(err);
+        text = 'Could not upload the file. Please try again.';
+      }
+      return renderSubmitError(req, res, text);
     }
     next();
   });
 }, async (req, res) => {
-  const { category_id, title: rawTitle, description: rawDescription } = req.body;
-  const title = rawTitle.trim();
-  const description = rawDescription.trim();
+  const title = asString(req.body.title).trim();
+  const description = asString(req.body.description).trim();
+  const categoryId = toPositiveInt(req.body.category_id);
   const studentId = req.session.user.id;
 
-  if (!category_id || !title || !description) {
+  if (!categoryId || !title || !description) {
     // Clean up an uploaded file if the rest of the form is invalid
-    if (req.file) fs.unlinkSync(req.file.path);
+    removeUpload(req.file);
     return renderSubmitError(req, res, 'All fields are required.');
+  }
+  if (title.length > MAX_TITLE_LENGTH) {
+    removeUpload(req.file);
+    return renderSubmitError(req, res, `The title must be ${MAX_TITLE_LENGTH} characters or fewer.`);
+  }
+  if (description.length > MAX_DESCRIPTION_LENGTH) {
+    removeUpload(req.file);
+    return renderSubmitError(req, res, `The description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer.`);
   }
 
   try {
+    // The dropdown only offers active categories, but the form can be posted by hand
+    const category = await pool.query(
+      'SELECT id FROM categories WHERE id = $1 AND active = true',
+      [categoryId]
+    );
+    if (category.rows.length === 0) {
+      removeUpload(req.file);
+      return renderSubmitError(req, res, 'Please choose a valid category.');
+    }
+
     const attachmentPath = req.file ? req.file.filename : null;
     const attachmentOriginalName = req.file ? req.file.originalname : null;
 
-    const result = await pool.query(
-      `INSERT INTO complaints (student_id, category_id, title, description, attachment_path, attachment_original_name)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, status`,
-      [studentId, category_id, title, description, attachmentPath, attachmentOriginalName]
-    );
+    // The complaint and its first history row are saved together or not at all
+    const newComplaintId = await pool.withTransaction(async (client) => {
+      const result = await client.query(
+        `INSERT INTO complaints (student_id, category_id, title, description, attachment_path, attachment_original_name)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, status`,
+        [studentId, categoryId, title, description, attachmentPath, attachmentOriginalName]
+      );
+      const newComplaint = result.rows[0];
 
-    const newComplaint = result.rows[0];
+      await client.query(
+        `INSERT INTO complaint_history (complaint_id, changed_by, old_status, new_status, comment)
+         VALUES ($1, $2, NULL, $3, 'Complaint submitted by student.')`,
+        [newComplaint.id, studentId, newComplaint.status]
+      );
+      return newComplaint.id;
+    });
 
-    await pool.query(
-      `INSERT INTO complaint_history (complaint_id, changed_by, old_status, new_status, comment)
-       VALUES ($1, $2, NULL, $3, 'Complaint submitted by student.')`,
-      [newComplaint.id, studentId, newComplaint.status]
-    );
-
-    res.redirect(`/student/complaints/${newComplaint.id}?submitted=1`);
+    res.redirect(`/student/complaints/${newComplaintId}?submitted=1`);
   } catch (err) {
     console.error(err);
-    if (req.file) fs.unlinkSync(req.file.path);
-    renderSubmitError(req, res, 'Something went wrong. Please try again.');
+    removeUpload(req.file);
+    await renderSubmitError(req, res, 'Something went wrong. Please try again.', 500);
   }
 });
 
-// Small helper to avoid repeating the categories re-fetch + render in every error branch
-async function renderSubmitError(req, res, text) {
-  const categories = await pool.query('SELECT id, name FROM categories WHERE active = true ORDER BY name');
-  res.render('student/submit', {
-    categories: categories.rows,
-    message: { type: 'error', text },
-    formData: req.body,
-  });
+// Re-renders the form with an error. It handles its own failures, because callers can't
+// await it (e.g. inside the multer callback) and an unhandled rejection can crash Node.
+async function renderSubmitError(req, res, text, status = 400) {
+  try {
+    const categories = await pool.query('SELECT id, name FROM categories WHERE active = true ORDER BY name');
+    res.status(status).render('student/submit', {
+      categories: categories.rows,
+      message: { type: 'error', text },
+      formData: req.body,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).render('error', { title: 'Error', message: 'Could not load the form.' });
+  }
 }
 
 // My Complaints — real version
@@ -180,7 +222,7 @@ router.get('/complaints/:id', async (req, res) => {
 router.post('/complaints/:id/comments', async (req, res) => {
   const studentId = req.session.user.id;
   const complaintId = req.params.id;
-  const message = req.body.message ? req.body.message.trim().slice(0, 1000) : '';
+  const message = asString(req.body.message).trim().slice(0, 1000);
 
   if (!message) {
     return res.redirect(`/student/complaints/${complaintId}`);
@@ -231,9 +273,8 @@ router.get('/complaints/:id/attachment', async (req, res) => {
     }
 
     const { attachment_path, attachment_original_name } = result.rows[0];
-    const fullPath = path.join(__dirname, '..', 'uploads', attachment_path);
 
-    res.download(fullPath, attachment_original_name);
+    sendAttachment(res, attachment_path, attachment_original_name);
   } catch (err) {
     console.error(err);
     res.status(500).render('error', { title: 'Error', message: 'Could not download the file.' });

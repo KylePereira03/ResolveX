@@ -35,7 +35,7 @@
 <div class="panel">
   <div class="panel-header">
     <h2>Complaints</h2>
-    <span class="page-sub" style="margin: 0;"><%= complaints.length %> found</span>
+    <span class="page-sub" style="margin: 0;"><%= pagination.total %> found</span>
   </div>
 
   <% if (complaints.length === 0) { %>
@@ -71,6 +71,18 @@
         <% }) %>
       </tbody>
     </table>
+
+    <% if (pagination.totalPages > 1) { %>
+      <nav class="pagination" aria-label="Pagination">
+        <% if (pagination.prevUrl) { %>
+          <a href="<%= pagination.prevUrl %>" class="btn-secondary">Previous</a>
+        <% } %>
+        <span class="page-sub" style="margin: 0;">Page <%= pagination.page %> of <%= pagination.totalPages %></span>
+        <% if (pagination.nextUrl) { %>
+          <a href="<%= pagination.nextUrl %>" class="btn-secondary">Next</a>
+        <% } %>
+      </nav>
+    <% } %>
   <% } %>
 </div>
 

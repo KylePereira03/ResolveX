@@ -1,11 +1,17 @@
 const express = require('express');
-const path = require('path');
 const bcrypt = require('bcrypt');
 const { requireAdmin, requireSuperAdmin, getDepartmentFilter } = require('../middleware/auth');
 const pool = require('../db');
+const { asString, toPositiveInt, validateIdParam, isValidEmail, passwordTooLong } = require('../utils/validate');
+const { sendAttachment } = require('../utils/attachments');
 const router = express.Router();
 
+const VALID_STATUSES = ['Submitted', 'Under Review', 'In Progress', 'Resolved'];
+const PAGE_SIZE = 25;
+const MAX_RESPONSE_LENGTH = 5000;
+
 router.use(requireAdmin);
+router.param('id', validateIdParam);
 
 // Dashboard
 router.get('/dashboard', async (req, res) => {
@@ -47,9 +53,15 @@ router.get('/dashboard', async (req, res) => {
   }
 });
 
-// All complaints, with search/filter
+// All complaints, with search/filter and pagination
 router.get('/complaints', async (req, res) => {
-  const { search = '', status = '', category_id = '' } = req.query;
+  // Query values can arrive as arrays (?search=a&search=b), so coerce before use and
+  // ignore anything that isn't a known status or a real id.
+  const search = asString(req.query.search).trim();
+  const statusParam = asString(req.query.status);
+  const status = VALID_STATUSES.includes(statusParam) ? statusParam : '';
+  const categoryId = toPositiveInt(req.query.category_id);
+  const requestedPage = toPositiveInt(req.query.page) || 1;
 
   try {
     const categories = await pool.query('SELECT id, name FROM categories ORDER BY name');
@@ -58,16 +70,17 @@ router.get('/complaints', async (req, res) => {
     const conditions = [];
     const values = [];
 
-    if (search.trim()) {
-      values.push(`%${search.trim()}%`);
+    if (search) {
+      // Escape LIKE wildcards so searching for "100%" or "a_b" matches those characters literally
+      values.push(`%${search.replace(/[\\%_]/g, '\\$&')}%`);
       conditions.push(`c.title ILIKE $${values.length}`);
     }
     if (status) {
       values.push(status);
       conditions.push(`c.status = $${values.length}`);
     }
-    if (category_id) {
-      values.push(category_id);
+    if (categoryId) {
+      values.push(categoryId);
       conditions.push(`c.category_id = $${values.length}`);
     }
     if (req.session.user.admin_level !== 'super') {
@@ -77,20 +90,50 @@ router.get('/complaints', async (req, res) => {
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
+    const countResult = await pool.query(
+      `SELECT COUNT(*) AS total
+       FROM complaints c
+       JOIN categories cat ON cat.id = c.category_id
+       ${whereClause}`,
+      values
+    );
+    const total = parseInt(countResult.rows[0].total, 10);
+    const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const page = Math.min(requestedPage, totalPages);
+
     const result = await pool.query(
       `SELECT c.id, c.title, c.status, c.created_at, cat.name AS category_name, u.full_name AS student_name
        FROM complaints c
        JOIN categories cat ON cat.id = c.category_id
        JOIN users u ON u.id = c.student_id
        ${whereClause}
-       ORDER BY c.created_at DESC`,
-      values
+       ORDER BY c.created_at DESC, c.id DESC
+       LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+      [...values, PAGE_SIZE, (page - 1) * PAGE_SIZE]
     );
+
+    // Pagination links keep the active filters
+    const baseParams = new URLSearchParams();
+    if (search) baseParams.set('search', search);
+    if (status) baseParams.set('status', status);
+    if (categoryId) baseParams.set('category_id', String(categoryId));
+    const pageUrl = (n) => {
+      const params = new URLSearchParams(baseParams);
+      params.set('page', String(n));
+      return `/admin/complaints?${params}`;
+    };
 
     res.render('admin/all-complaints', {
       complaints: result.rows,
       categories: categories.rows,
-      filters: { search, status, category_id },
+      filters: { search, status, category_id: categoryId ? String(categoryId) : '' },
+      pagination: {
+        page,
+        totalPages,
+        total,
+        prevUrl: page > 1 ? pageUrl(page - 1) : null,
+        nextUrl: page < totalPages ? pageUrl(page + 1) : null,
+      },
     });
   } catch (err) {
     console.error(err);
@@ -161,7 +204,7 @@ router.get('/complaints/:id', async (req, res) => {
 router.post('/complaints/:id/comments', async (req, res) => {
   const adminId = req.session.user.id;
   const complaintId = req.params.id;
-  const message = req.body.message ? req.body.message.trim().slice(0, 1000) : '';
+  const message = asString(req.body.message).trim().slice(0, 1000);
 
   if (!message) {
     return res.redirect(`/admin/complaints/${complaintId}`);
@@ -204,11 +247,17 @@ router.post('/complaints/:id/comments', async (req, res) => {
 router.post('/complaints/:id/update', async (req, res) => {
   const complaintId = req.params.id;
   const adminId = req.session.user.id;
-  const { status, admin_response } = req.body;
+  const status = asString(req.body.status);
+  const admin_response = asString(req.body.admin_response).trim();
 
-  const validStatuses = ['Submitted', 'Under Review', 'In Progress', 'Resolved'];
-  if (!validStatuses.includes(status)) {
+  if (!VALID_STATUSES.includes(status)) {
     return res.status(400).render('error', { title: 'Invalid Status', message: 'That status is not recognized.' });
+  }
+  if (admin_response.length > MAX_RESPONSE_LENGTH) {
+    return res.status(400).render('error', {
+      title: 'Response Too Long',
+      message: `Responses are limited to ${MAX_RESPONSE_LENGTH} characters.`,
+    });
   }
 
   try {
@@ -235,26 +284,28 @@ router.post('/complaints/:id/update', async (req, res) => {
 
     const oldStatus = current.rows[0].status;
 
-    // Update the complaint itself
-    await pool.query(
-      `UPDATE complaints
-       SET status = $1, admin_response = $2, updated_at = NOW()
-       WHERE id = $3`,
-      [status, admin_response || null, complaintId]
-    );
+    // The update and its history row are saved together or not at all
+    await pool.withTransaction(async (client) => {
+      await client.query(
+        `UPDATE complaints
+         SET status = $1, admin_response = $2, updated_at = NOW()
+         WHERE id = $3`,
+        [status, admin_response || null, complaintId]
+      );
 
-    // Record this change in history — even if only the response changed, not the status
-    await pool.query(
-      `INSERT INTO complaint_history (complaint_id, changed_by, old_status, new_status, comment)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [
-        complaintId,
-        adminId,
-        oldStatus,
-        status,
-        admin_response ? admin_response : (oldStatus === status ? 'Response updated.' : 'Status updated.'),
-      ]
-    );
+      // Record this change in history — even if only the response changed, not the status
+      await client.query(
+        `INSERT INTO complaint_history (complaint_id, changed_by, old_status, new_status, comment)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          complaintId,
+          adminId,
+          oldStatus,
+          status,
+          admin_response ? admin_response : (oldStatus === status ? 'Response updated.' : 'Status updated.'),
+        ]
+      );
+    });
 
     res.redirect(`/admin/complaints/${complaintId}?updated=1`);
   } catch (err) {
@@ -278,8 +329,7 @@ router.get('/complaints/:id/attachment', async (req, res) => {
     }
 
     const { attachment_path, attachment_original_name } = result.rows[0];
-    const fullPath = path.join(__dirname, '..', 'uploads', attachment_path);
-    res.download(fullPath, attachment_original_name);
+    sendAttachment(res, attachment_path, attachment_original_name);
   } catch (err) {
     console.error(err);
     res.status(500).render('error', { title: 'Error', message: 'Could not download the file.' });
@@ -310,22 +360,40 @@ router.get('/manage/admins', requireSuperAdmin, async (req, res) => {
 
 // Create a new department admin (super admin only)
 router.post('/manage/admins', requireSuperAdmin, async (req, res) => {
-  const { full_name, email: rawEmail, department, password } = req.body;
-  const email = rawEmail ? rawEmail.trim().toLowerCase() : '';
+  const full_name = asString(req.body.full_name).trim();
+  const email = asString(req.body.email).trim().toLowerCase();
+  const department = asString(req.body.department);
+  const password = asString(req.body.password);
 
-  const categories = await pool.query('SELECT id, name FROM categories WHERE active = true ORDER BY name');
-
-  if (!full_name || !email || !department || !password) {
-    return renderManageError(req, res, categories.rows, 'All fields are required.');
-  }
-  if (password.length < 6) {
-    return renderManageError(req, res, categories.rows, 'Password must be at least 6 characters.');
-  }
-
+  let categoryRows = [];
   try {
+    const categories = await pool.query('SELECT id, name FROM categories WHERE active = true ORDER BY name');
+    categoryRows = categories.rows;
+    const fail = (text) => renderManageError(req, res, categoryRows, text);
+
+    if (!full_name || !email || !department || !password) {
+      return fail('All fields are required.');
+    }
+    if (full_name.length > 100 || email.length > 150) {
+      return fail('A field is too long. Limits: name 100 characters, email 150.');
+    }
+    if (!isValidEmail(email)) {
+      return fail('Please enter a valid email address.');
+    }
+    // The department must be a real, active category; otherwise this admin could never see anything
+    if (!categoryRows.some((cat) => cat.name === department)) {
+      return fail('Please choose a valid department.');
+    }
+    if (password.length < 6) {
+      return fail('Password must be at least 6 characters.');
+    }
+    if (passwordTooLong(password)) {
+      return fail('Password is too long (72 bytes maximum).');
+    }
+
     const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
     if (existing.rows.length > 0) {
-      return renderManageError(req, res, categories.rows, 'That email is already in use.');
+      return fail('That email is already in use.');
     }
 
     const password_hash = await bcrypt.hash(password, 10);
@@ -338,25 +406,35 @@ router.post('/manage/admins', requireSuperAdmin, async (req, res) => {
 
     res.redirect('/admin/manage/admins?created=1');
   } catch (err) {
+    // 23505 = unique violation: the same email was added between our check and the insert
+    if (err.code === '23505') {
+      return renderManageError(req, res, categoryRows, 'That email is already in use.');
+    }
     console.error(err);
-    renderManageError(req, res, categories.rows, 'Something went wrong. Please try again.');
+    await renderManageError(req, res, categoryRows, 'Something went wrong. Please try again.', 500);
   }
 });
 
-// Helper for re-rendering the manage-admins page with an error
-async function renderManageError(req, res, categoriesRows, text) {
-  const admins = await pool.query(
-    `SELECT full_name, email, department, admin_level
-     FROM users
-     WHERE role = 'admin'
-     ORDER BY admin_level DESC, department ASC NULLS FIRST`
-  );
-  res.render('admin/manage-admins', {
-    admins: admins.rows,
-    categories: categoriesRows,
-    message: { type: 'error', text },
-    formData: req.body,
-  });
+// Helper for re-rendering the manage-admins page with an error. It handles its own
+// failures so callers never leave an unhandled rejection behind.
+async function renderManageError(req, res, categoriesRows, text, status = 400) {
+  try {
+    const admins = await pool.query(
+      `SELECT full_name, email, department, admin_level
+       FROM users
+       WHERE role = 'admin'
+       ORDER BY admin_level DESC, department ASC NULLS FIRST`
+    );
+    res.status(status).render('admin/manage-admins', {
+      admins: admins.rows,
+      categories: categoriesRows,
+      message: { type: 'error', text },
+      formData: req.body,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).render('error', { title: 'Error', message: 'Could not load admins.' });
+  }
 }
 
 module.exports = router;

@@ -1292,6 +1292,7 @@ table:not(.data-table):not(.detail-table) tbody tr:last-child td {
   .split-auth-form {
     padding: var(--sp-5) var(--sp-3);
     max-width: 100%;
+    margin: 0 var(--sp-3);
   }
 
   .home-hero h1 {
@@ -1463,4 +1464,13 @@ table:not(.data-table):not(.detail-table) tbody tr:last-child td {
   .detail-table td::before {
     content: none;
   }
+}
+
+/* Pagination (admin complaints list) */
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
 }

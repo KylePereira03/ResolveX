@@ -19,7 +19,9 @@ const storage = multer.diskStorage({
 
 function fileFilter(req, file, cb) {
   if (!ALLOWED_TYPES.includes(file.mimetype)) {
-    return cb(new Error('Only JPG, PNG, PDF, and Word documents are allowed.'));
+    const err = new Error('Only JPG, PNG, PDF, and Word documents are allowed.');
+    err.code = 'INVALID_FILE_TYPE'; // lets the route tell our own message apart from internal errors
+    return cb(err);
   }
   cb(null, true);
 }

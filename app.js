@@ -14,6 +14,13 @@ app.set('view engine', 'ejs');
 app.use(express.static('public'));
 app.use(express.urlencoded({ extended: true }));
 
+// Express 5 leaves req.body undefined when no parser handled the request (empty or JSON POSTs),
+// which would make `req.body.x` throw. Give handlers an empty object instead.
+app.use((req, res, next) => {
+  if (req.body === undefined) req.body = {};
+  next();
+});
+
 app.use(session({
   store: new pgSession({
     pool: pool,
@@ -85,6 +92,9 @@ app.use((req, res) => {
 // Global error handler — catches anything that slipped through
 app.use((err, req, res, next) => {
   console.error('Unhandled error:', err);
+  if (res.headersSent) {
+    return next(err);
+  }
   res.status(500).render('error', {
     title: 'Something Went Wrong',
     message: 'An unexpected error occurred. Please try again.',
