@@ -41,6 +41,7 @@
   <h2 style="margin-top: 0;">Create a New Department Admin</h2>
 
   <form action="/admin/manage/admins" method="POST">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
     <div class="form-group">
       <label for="full_name">Full Name</label>
       <input type="text" id="full_name" name="full_name"

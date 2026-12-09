@@ -51,6 +51,7 @@
       <% } %>
     </div>
     <form action="/logout" method="POST" onsubmit="return confirm('Are you sure you want to log out?');">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
       <button type="submit">
         <%- icon('logout') %><span class="sidebar-label">Logout</span>
       </button>

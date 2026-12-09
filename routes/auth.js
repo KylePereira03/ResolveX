@@ -2,6 +2,11 @@ const express = require('express');
 const bcrypt = require('bcrypt');
 const pool = require('../db');
 const { asString, isValidEmail, passwordTooLong } = require('../utils/validate');
+const { loginUser } = require('../utils/session');
+const { loginLimiter } = require('../middleware/rateLimit');
+
+const studentLoginLimiter = loginLimiter('auth/login');
+const adminLoginLimiter = loginLimiter('auth/admin-login');
 
 const router = express.Router();
 
@@ -72,12 +77,12 @@ router.get('/login', (req, res) => {
   res.render('auth/login', { message: null, registered: req.query.registered === '1' });
 });
 
-router.post('/login', async (req, res) => {
+router.post('/login', studentLoginLimiter, async (req, res) => {
   const email = asString(req.body.email).trim().toLowerCase();
   const password = asString(req.body.password);
 
   if (!email || !password) {
-    return res.render('auth/login', {
+    return res.status(400).render('auth/login', {
       message: { type: 'error', text: 'Email and password are required.' },
       formData: req.body,
     });
@@ -91,7 +96,7 @@ router.post('/login', async (req, res) => {
     );
 
     if (result.rows.length === 0) {
-      return res.render('auth/login', {
+      return res.status(401).render('auth/login', {
         message: { type: 'error', text: 'Invalid email or password.' },
         formData: req.body,
       });
@@ -101,18 +106,18 @@ router.post('/login', async (req, res) => {
     const passwordMatches = await bcrypt.compare(password, student.password_hash);
 
     if (!passwordMatches) {
-      return res.render('auth/login', {
+      return res.status(401).render('auth/login', {
         message: { type: 'error', text: 'Invalid email or password.' },
         formData: req.body,
       });
     }
 
-    // Save just enough info in the session
-    req.session.user = {
+    // Save just enough info in the session (under a fresh session ID)
+    await loginUser(req, {
       id: student.id,
       full_name: student.full_name,
       role: student.role,
-    };
+    });
 
     res.redirect('/student/dashboard');
   } catch (err) {
@@ -129,12 +134,12 @@ router.get('/admin/login', (req, res) => {
   res.render('auth/admin-login', { message: null });
 });
 
-router.post('/admin/login', async (req, res) => {
+router.post('/admin/login', adminLoginLimiter, async (req, res) => {
   const email = asString(req.body.email).trim().toLowerCase();
   const password = asString(req.body.password);
 
   if (!email || !password) {
-    return res.render('auth/admin-login', {
+    return res.status(400).render('auth/admin-login', {
       message: { type: 'error', text: 'Email and password are required.' },
       formData: req.body,
     });
@@ -148,7 +153,7 @@ router.post('/admin/login', async (req, res) => {
     );
 
     if (result.rows.length === 0) {
-      return res.render('auth/admin-login', {
+      return res.status(401).render('auth/admin-login', {
         message: { type: 'error', text: 'Invalid email or password.' },
         formData: req.body,
       });
@@ -158,19 +163,19 @@ router.post('/admin/login', async (req, res) => {
     const passwordMatches = await bcrypt.compare(password, admin.password_hash);
 
     if (!passwordMatches) {
-      return res.render('auth/admin-login', {
+      return res.status(401).render('auth/admin-login', {
         message: { type: 'error', text: 'Invalid email or password.' },
         formData: req.body,
       });
     }
 
-    req.session.user = {
+    await loginUser(req, {
       id: admin.id,
       full_name: admin.full_name,
       role: admin.role,
       department: admin.department,
       admin_level: admin.admin_level,
-    };
+    });
 
     res.redirect('/admin/dashboard');
   } catch (err) {
@@ -185,6 +190,7 @@ router.post('/admin/login', async (req, res) => {
 // ---------- LOGOUT ----------
 router.post('/logout', (req, res) => {
   req.session.destroy(() => {
+    res.clearCookie('connect.sid');
     res.redirect('/login');
   });
 });

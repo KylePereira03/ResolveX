@@ -63,6 +63,7 @@
   <%- include('../partials/messages', { message: typeof message !== 'undefined' ? message : null }) %>
 
   <form action="/admin/complaints/<%= complaint.id %>/update" method="POST">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
     <div class="form-group">
       <label for="status">Status</label>
       <select id="status" name="status" required>

@@ -6,6 +6,7 @@ const pool = require('./db');
 const authRoutes = require('./routes/auth');
 const studentRoutes = require('./routes/student');
 const adminRoutes = require('./routes/admin');
+const csrfProtection = require('./middleware/csrf');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -35,6 +36,9 @@ app.use(session({
     httpOnly: true,
   },
 }));
+
+// Must come after the session and body parsers, and before any route
+app.use(csrfProtection);
 
 const {
   LayoutDashboard,

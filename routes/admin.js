@@ -314,17 +314,32 @@ router.post('/complaints/:id/update', async (req, res) => {
   }
 });
 
-// Download an attachment — any admin can access any complaint's file
+// Download an attachment — super admins can get any file; department admins only their own department's
 router.get('/complaints/:id/attachment', async (req, res) => {
   const complaintId = req.params.id;
 
   try {
     const result = await pool.query(
-      `SELECT attachment_path, attachment_original_name FROM complaints WHERE id = $1`,
+      `SELECT c.attachment_path, c.attachment_original_name, cat.name AS category_name
+       FROM complaints c
+       JOIN categories cat ON cat.id = c.category_id
+       WHERE c.id = $1`,
       [complaintId]
     );
 
-    if (result.rows.length === 0 || !result.rows[0].attachment_path) {
+    if (result.rows.length === 0) {
+      return res.status(404).render('error', { title: 'Not Found', message: 'No attachment found.' });
+    }
+
+    const isSuperAdmin = req.session.user.admin_level === 'super';
+    if (!isSuperAdmin && result.rows[0].category_name !== req.session.user.department) {
+      return res.status(403).render('error', {
+        title: 'Access Denied',
+        message: 'This complaint belongs to a different department.',
+      });
+    }
+
+    if (!result.rows[0].attachment_path) {
       return res.status(404).render('error', { title: 'Not Found', message: 'No attachment found.' });
     }
 

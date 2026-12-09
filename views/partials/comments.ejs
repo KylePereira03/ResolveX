@@ -18,6 +18,7 @@
 <% } %>
 
 <form action="<%= commentActionUrl %>" method="POST" class="comment-form">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
   <div class="form-group">
     <label for="message">Add a Comment</label>
     <textarea id="message" name="message" rows="3" maxlength="1000" required oninput="document.getElementById('char-count').textContent = this.value.length"></textarea>

@@ -5,7 +5,7 @@
 <p class="page-sub">Tell us what's wrong — we'll route it to the right department.</p>
 
 <div class="panel form-narrow" style="padding: var(--sp-4);">
-  <form action="/student/complaints" method="POST" enctype="multipart/form-data">
+  <form action="/student/complaints?_csrf=<%= csrfToken %>" method="POST" enctype="multipart/form-data">
     <div class="form-group">
       <label for="category_id">Category</label>
       <select id="category_id" name="category_id" required>

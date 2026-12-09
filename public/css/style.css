@@ -650,6 +650,10 @@ table:not(.data-table):not(.detail-table) tbody tr:last-child td {
   border-bottom: 1px solid #EDEAE3;
 }
 
+.detail-table td {
+  padding: 12px 14px;
+}
+
 /* Status & department badges */
 .status-badge {
   display: inline-flex;
