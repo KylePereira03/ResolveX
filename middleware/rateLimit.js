@@ -1,4 +1,4 @@
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 
 const WINDOW_MINUTES = 15;
 const MAX_FAILED_ATTEMPTS = 10;
